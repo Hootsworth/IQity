@@ -1,12 +1,19 @@
 'use strict';
 
 /* ============================================================================
-   IQity — Assessment Runner & Dashboard
+   IQity — Assessment Runner, Warmups, Accessibility & Reporting
    ============================================================================ */
 
 const STORAGE_BEST = 'iqity_best_v3';
 
-const { ASSESSMENTS, renderMatrixCell, clamp } = window.IQITY_BATTERIES;
+const {
+  ASSESSMENTS,
+  renderMatrixCell,
+  clamp,
+  WARMUP_RULE,
+  DOMAIN_NOTES,
+  REFERENCES
+} = window.IQITY_BATTERIES;
 
 const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => [...root.querySelectorAll(s)];
@@ -14,6 +21,18 @@ const $$ = (s, root = document) => [...root.querySelectorAll(s)];
 const app = $('#app');
 const topNav = $('#top-nav');
 const confirmModal = $('#confirm-modal');
+
+let selectedAgeBracket = 'none';
+let colorBlindMode = false;
+
+const AGE_BRACKETS = [
+  { value: 'none', label: 'Prefer not to specify (unadjusted)', offset: 0 },
+  { value: '16-24', label: '16–24 years', offset: 0 },
+  { value: '25-39', label: '25–39 years', offset: 0 },
+  { value: '40-54', label: '40–54 years', offset: 2 },
+  { value: '55-69', label: '55–69 years', offset: 4 },
+  { value: '70+', label: '70+ years', offset: 6 }
+];
 
 function esc(str) {
   return String(str ?? '')
@@ -24,13 +43,53 @@ function esc(str) {
     .replace(/'/g, '&#39;');
 }
 
+function isCoarsePointer() {
+  return typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+}
+
+function effectiveTimer(baseSec) {
+  if (!baseSec || baseSec <= 0) return 0;
+  if (isCoarsePointer() && baseSec <= 20) return Math.round(baseSec * 1.25 + 3);
+  return baseSec;
+}
+
 /* ============================================================================
-   Timer & Run Lifecycle
+   Psychometric Helpers (Normal CDF Percentile)
+   ============================================================================ */
+
+function erf(x) {
+  const sign = x < 0 ? -1 : 1;
+  const ax = Math.abs(x);
+  const t = 1 / (1 + 0.3275911 * ax);
+  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-ax * ax);
+  return sign * y;
+}
+
+function ordinal(n) {
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
+  const mod10 = n % 10;
+  if (mod10 === 1) return `${n}st`;
+  if (mod10 === 2) return `${n}nd`;
+  if (mod10 === 3) return `${n}rd`;
+  return `${n}th`;
+}
+
+function iqToPercentile(iq) {
+  const z = (iq - 100) / 15;
+  const cdf = 0.5 * (1 + erf(z / Math.SQRT2));
+  const pct = clamp(1, 99, Math.round(cdf * 100));
+  return ordinal(pct);
+}
+
+/* ============================================================================
+   Timer, Reload Guard & Visibility Tracking
    ============================================================================ */
 
 const activeTimeouts = new Set();
 const activeIntervals = new Set();
 let runToken = 0;
+let activeRun = null;
 
 function scheduleTimeout(fn, ms) {
   const id = setTimeout(() => {
@@ -52,6 +111,28 @@ function clearAllRunTimers() {
   for (const id of activeIntervals) clearInterval(id);
   activeTimeouts.clear();
   activeIntervals.clear();
+}
+
+function onBeforeUnload(e) {
+  if (!activeRun) return;
+  e.preventDefault();
+  e.returnValue = '';
+}
+
+function onVisibilityChange() {
+  if (activeRun && document.hidden) {
+    activeRun.focusSwitches++;
+  }
+}
+
+function attachRunGuards() {
+  window.addEventListener('beforeunload', onBeforeUnload);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+}
+
+function detachRunGuards() {
+  window.removeEventListener('beforeunload', onBeforeUnload);
+  document.removeEventListener('visibilitychange', onVisibilityChange);
 }
 
 /* ============================================================================
@@ -138,8 +219,8 @@ const ASCII_WORDMARK = [
   '╚═╝ ╚══▀▀═╝ ╚═╝   ╚═╝      ╚═╝   '
 ].join('\n');
 
-function renderNav(inRunner, quizTitle = '') {
-  if (!inRunner) {
+function renderNav(mode, titleText = '') {
+  if (mode === 'dashboard') {
     topNav.innerHTML = `
       <div class="nav-inner">
         <a href="#top" class="nav-brand" id="nav-home">
@@ -152,11 +233,19 @@ function renderNav(inRunner, quizTitle = '') {
       e.preventDefault();
       window.scrollTo({ top: 0 });
     };
-    $('#nav-start-full').onclick = () => startQuiz('full-cognitive');
+    $('#nav-start-full').onclick = () => showReadiness('full-cognitive');
+  } else if (mode === 'readiness') {
+    topNav.innerHTML = `
+      <div class="nav-inner">
+        <span class="body-strong">${esc(titleText)}</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="nav-back">Back</button>
+      </div>
+    `;
+    $('#nav-back').onclick = renderDashboard;
   } else {
     topNav.innerHTML = `
       <div class="nav-inner">
-        <span class="body-strong">${esc(quizTitle)}</span>
+        <span class="body-strong">${esc(titleText)}</span>
         <button type="button" class="btn btn-secondary btn-sm" id="nav-exit">Exit</button>
       </div>
     `;
@@ -168,13 +257,12 @@ function renderNav(inRunner, quizTitle = '') {
    Dashboard View
    ============================================================================ */
 
-let activeRun = null;
-
 function renderDashboard() {
   clearAllRunTimers();
+  detachRunGuards();
   runToken++;
   activeRun = null;
-  renderNav(false);
+  renderNav('dashboard');
   window.scrollTo({ top: 0 });
 
   const bestMap = loadBestMap();
@@ -193,7 +281,7 @@ function renderDashboard() {
         </div>
         <div class="tui-hints">
           <span><kbd>click</kbd> select battery</span>
-          <span><kbd>1-6</kbd> quick option key</span>
+          <span><kbd>1-6</kbd> / <kbd>A-F</kbd> option keys</span>
         </div>
       </section>
 
@@ -226,19 +314,100 @@ function renderDashboard() {
       </section>
 
       <footer class="footer-section">
-        <span>IQity</span>
-        <span class="tabular">${ASSESSMENTS.length} assessments</span>
+        <div class="footer-top">
+          <span>IQity · 100% local in browser — no data uploaded</span>
+          <span class="tabular">${ASSESSMENTS.length} assessments</span>
+        </div>
+        <details class="ref-details">
+          <summary class="ref-summary">References &amp; Disclaimer</summary>
+          <div class="ref-list">
+            <p><strong>Disclaimer:</strong> Scores are unproctored educational estimates for self-reflection, not clinical or diagnostic evaluations.</p>
+            ${REFERENCES.map((r) => `<p>${esc(r)}</p>`).join('')}
+          </div>
+        </details>
       </footer>
     </div>
   `;
 
   $$('[data-start]', app).forEach((btn) => {
-    btn.onclick = () => startQuiz(btn.dataset.start);
+    btn.onclick = () => showReadiness(btn.dataset.start);
   });
 }
 
 /* ============================================================================
-   Quiz Runner
+   Pre-Test Readiness Screen
+   ============================================================================ */
+
+function showReadiness(quizId) {
+  const quiz = ASSESSMENTS.find((q) => q.id === quizId);
+  if (!quiz) return;
+
+  clearAllRunTimers();
+  detachRunGuards();
+  activeRun = null;
+  renderNav('readiness', quiz.title);
+  window.scrollTo({ top: 0 });
+
+  const coarse = isCoarsePointer();
+
+  app.innerHTML = `
+    <div class="runner-wrap">
+      <div class="runner-card">
+        <p class="caption-md mute">Pre-test readiness</p>
+        <h1 class="display-xl" style="margin-top:4px;">${esc(quiz.title)}</h1>
+        <p class="caption-md mute" style="margin-top:4px;">${esc(quiz.meta)}</p>
+
+        <div class="readiness-list">
+          <div class="readiness-item"><span>[+]</span><span>Choose a quiet setting; avoid external notes or calculators.</span></div>
+          <div class="readiness-item"><span>[+]</span><span>Untimed 1-item warmups precede unfamiliar task formats.</span></div>
+          <div class="readiness-item"><span>[+]</span><span>All responses and scores remain 100% local in your browser.</span></div>
+          ${coarse ? '<div class="readiness-item"><span>[+]</span><span>Touchscreen pacing buffer enabled for rapid timed items.</span></div>' : ''}
+        </div>
+
+        ${quiz.scoringMode === 'iq' ? `
+          <div class="form-row">
+            <label for="age-select" class="caption-md mute">Age group (optional reference adjustment)</label>
+            <select id="age-select" class="select-input">
+              ${AGE_BRACKETS.map((b) => `<option value="${esc(b.value)}" ${selectedAgeBracket === b.value ? 'selected' : ''}>${esc(b.label)}</option>`).join('')}
+            </select>
+          </div>
+        ` : ''}
+
+        ${quiz.hasStroop ? `
+          <label class="check-row">
+            <input type="checkbox" id="cb-toggle" ${colorBlindMode ? 'checked' : ''}>
+            <span>Color-blind safe mode (Shape-Word Stroop instead of color ink)</span>
+          </label>
+        ` : ''}
+
+        <div class="runner-footer">
+          <button type="button" class="btn btn-primary" id="ready-begin">Begin</button>
+          <button type="button" class="btn btn-secondary" id="ready-cancel">Back</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const ageSel = $('#age-select');
+  if (ageSel) {
+    ageSel.onchange = (e) => {
+      selectedAgeBracket = e.target.value;
+    };
+  }
+
+  const cbToggle = $('#cb-toggle');
+  if (cbToggle) {
+    cbToggle.onchange = (e) => {
+      colorBlindMode = Boolean(e.target.checked);
+    };
+  }
+
+  $('#ready-begin').onclick = () => startQuiz(quiz.id);
+  $('#ready-cancel').onclick = renderDashboard;
+}
+
+/* ============================================================================
+   Quiz Runner & Warmups
    ============================================================================ */
 
 function isStudyItem(it) {
@@ -261,11 +430,16 @@ function startQuiz(quizId) {
     idx: 0,
     scoredDone: 0,
     results: new Array(items.length),
+    seenWarmups: new Set(),
+    focusSwitches: 0,
+    ageBracket: selectedAgeBracket,
+    itemStartMs: performance.now(),
     t0: Date.now(),
     token: runToken
   };
 
-  renderNav(true, quiz.title);
+  attachRunGuards();
+  renderNav('runner', quiz.title);
   window.scrollTo({ top: 0 });
   showSectionOrItem(true);
 }
@@ -280,7 +454,7 @@ async function requestExit() {
 }
 
 function showSectionOrItem(isFirst) {
-  const { items, idx } = activeRun;
+  const { items, idx, seenWarmups } = activeRun;
   const item = items[idx];
 
   if (isStudyItem(item)) {
@@ -303,6 +477,9 @@ function showSectionOrItem(isFirst) {
       if (!isStudyItem(it) && !sections.includes(it.secName)) sections.push(it.secName);
     }
     const part = sections.indexOf(item.secName) + 1;
+    const warmupFormats = ['mx', 'stroop', 'digit', 'grid'];
+    const needsWarmup = warmupFormats.includes(item.type) && !seenWarmups.has(item.type);
+
     app.innerHTML = `
       <div class="runner-wrap">
         <div class="runner-card">
@@ -310,16 +487,294 @@ function showSectionOrItem(isFirst) {
           <h1 class="display-xl" style="margin-top:4px;">${esc(item.secName)}</h1>
           <p class="body-md body-color" style="margin-top:12px;">${esc(item.secDesc)}</p>
           <div class="runner-footer">
-            <button type="button" class="btn btn-primary" id="sec-start">Start</button>
+            <button type="button" class="btn btn-primary" id="sec-start">${needsWarmup ? 'Practice sample' : 'Start'}</button>
           </div>
         </div>
       </div>
     `;
-    $('#sec-start').onclick = showCurrentItem;
+    $('#sec-start').onclick = () => {
+      if (needsWarmup) {
+        seenWarmups.add(item.type);
+        renderWarmup(item.type);
+      } else {
+        showCurrentItem();
+      }
+    };
   } else {
     showCurrentItem();
   }
 }
+
+/* ============================================================================
+   Untimed 1-Item Practice Warmups
+   ============================================================================ */
+
+function renderWarmup(type) {
+  if (type === 'mx') renderMatrixWarmup();
+  else if (type === 'stroop') renderStroopWarmup();
+  else if (type === 'digit') renderDigitWarmup();
+  else if (type === 'grid') renderGridWarmup();
+  else showCurrentItem();
+}
+
+function renderMatrixWarmup() {
+  const ans = WARMUP_RULE(2, 2);
+  const opts = [
+    ans,
+    { s: 0, n: 3, f: 0, z: 1 },
+    { s: 2, n: 2, f: 0, z: 1 }
+  ];
+  let g = '';
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 3; c++) {
+      g += r === 2 && c === 2 ? '<div>?</div>' : `<div>${renderMatrixCell(WARMUP_RULE(r, c))}</div>`;
+    }
+  }
+  app.innerHTML = `
+    <div class="runner-wrap">
+      <div class="runner-card">
+        <span class="warmup-tag">[PRACTICE · UNTIMED]</span>
+        <p class="body-md" style="margin-bottom:16px;">Each row keeps one shape; each column increases count 1 → 2 → 3. Try selecting the missing tile.</p>
+        <div class="mx">${g}</div>
+        <div class="ox">
+          ${opts.map((o, i) => `
+            <button type="button" class="opt" data-wi="${i}" aria-label="Sample ${'ABC'[i]}">${renderMatrixCell(o)}</button>
+          `).join('')}
+        </div>
+        <div id="w-fb" class="warmup-feedback" hidden></div>
+        <div class="runner-footer">
+          <button type="button" class="btn btn-primary" id="w-go" disabled>Start timed section</button>
+          <button type="button" class="btn btn-secondary" id="w-skip">Skip warmup</button>
+        </div>
+      </div>
+    </div>
+  `;
+  $$('[data-wi]', app).forEach((b) => {
+    b.onclick = () => {
+      const ok = Number(b.dataset.wi) === 0;
+      const fb = $('#w-fb');
+      fb.textContent = ok
+        ? 'Correct — row 3 uses triangles and column 3 has 3 shapes.'
+        : 'Row 3 uses triangles and column 3 increases count to 3 (option A).';
+      fb.hidden = false;
+      $('#w-go').disabled = false;
+    };
+  });
+  $('#w-go').onclick = showCurrentItem;
+  $('#w-skip').onclick = showCurrentItem;
+}
+
+function renderStroopShapeSvg(shape) {
+  let el = '';
+  if (shape === 'CIRCLE') el = '<circle cx="50" cy="50" r="42"/>';
+  else if (shape === 'SQUARE') el = '<rect x="10" y="10" width="80" height="80"/>';
+  else if (shape === 'TRIANGLE') el = '<polygon points="50,8 92,88 8,88"/>';
+  else el = '<polygon points="50,6 94,50 50,94 6,50"/>';
+  return `<svg class="stroop-shape-svg" viewBox="0 0 100 100" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="3">${el}</g></svg>`;
+}
+
+function renderStroopWarmup() {
+  const choices = colorBlindMode ? ['SQUARE', 'CIRCLE', 'TRIANGLE', 'DIAMOND'] : ['RED', 'BLUE', 'GREEN', 'AMBER'];
+  const correctIdx = 0;
+
+  app.innerHTML = `
+    <div class="runner-wrap">
+      <div class="runner-card">
+        <span class="warmup-tag">[PRACTICE · UNTIMED]</span>
+        <div class="tui-stage">
+          ${colorBlindMode ? `
+            <p class="stroop-target">Select the OUTER SHAPE (ignore the word inside):</p>
+            <div class="stroop-shape-wrap">
+              ${renderStroopShapeSvg('SQUARE')}
+              <span class="stroop-shape-word">CIRCLE</span>
+            </div>
+          ` : `
+            <p class="stroop-target">Select the INK COLOR (ignore the written word):</p>
+            <div class="stroop-word" style="color:#ff3b30;">BLUE</div>
+          `}
+          <button type="button" class="tui-toggle-btn" id="w-cb-switch">
+            ${colorBlindMode ? 'Switch to Color-Ink mode' : 'Switch to Color-Blind Shape-Word mode'}
+          </button>
+        </div>
+        <div class="opts">
+          ${choices.map((c, i) => `
+            <button type="button" class="opt" data-wi="${i}">
+              <span class="opt-key">[${'ABCD'[i]}]</span>
+              <span>${esc(c)}</span>
+            </button>
+          `).join('')}
+        </div>
+        <div id="w-fb" class="warmup-feedback" hidden></div>
+        <div class="runner-footer">
+          <button type="button" class="btn btn-primary" id="w-go" disabled>Start timed section</button>
+          <button type="button" class="btn btn-secondary" id="w-skip">Skip warmup</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  $('#w-cb-switch').onclick = () => {
+    colorBlindMode = !colorBlindMode;
+    renderStroopWarmup();
+  };
+
+  $$('[data-wi]', app).forEach((b) => {
+    b.onclick = () => {
+      const ok = Number(b.dataset.wi) === correctIdx;
+      const fb = $('#w-fb');
+      fb.textContent = colorBlindMode
+        ? (ok ? 'Correct — the outer shape is SQUARE even though the text reads CIRCLE.' : 'Look at the outer frame (SQUARE), ignoring the inner word.')
+        : (ok ? 'Correct — the ink color is RED even though the word reads BLUE.' : 'Read the prompt rule carefully (INK COLOR = RED).');
+      fb.hidden = false;
+      $('#w-go').disabled = false;
+    };
+  });
+
+  $('#w-go').onclick = showCurrentItem;
+  $('#w-skip').onclick = showCurrentItem;
+}
+
+function renderDigitWarmup() {
+  const token = activeRun.token;
+  const sample = '381';
+  app.innerHTML = `
+    <div class="runner-wrap">
+      <div class="runner-card">
+        <span class="warmup-tag">[PRACTICE · UNTIMED]</span>
+        <p class="question-prompt">Watch 3 digits flash, then type them back in the same order.</p>
+        <div class="tui-stage">
+          <div class="digit-big" id="w-digit">&nbsp;</div>
+        </div>
+        <div id="w-digit-form" hidden>
+          <input class="num-input" id="w-digit-in" inputmode="numeric" autocomplete="off" maxlength="3" aria-label="Sample digits">
+          <div class="runner-footer">
+            <button type="button" class="btn btn-primary" id="w-digit-check">Check sample</button>
+          </div>
+        </div>
+        <div id="w-fb" class="warmup-feedback" hidden></div>
+        <div class="runner-footer">
+          <button type="button" class="btn btn-primary" id="w-go" disabled>Start section</button>
+          <button type="button" class="btn btn-secondary" id="w-skip">Skip warmup</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  let i = 0;
+  function step() {
+    if (!activeRun || activeRun.token !== token) return;
+    const d = $('#w-digit');
+    if (!d) return;
+    if (i < sample.length) {
+      d.textContent = sample[i++];
+      scheduleTimeout(() => {
+        if (!activeRun || activeRun.token !== token) return;
+        const d2 = $('#w-digit');
+        if (d2) d2.innerHTML = '&nbsp;';
+        scheduleTimeout(step, 200);
+      }, 600);
+    } else {
+      const form = $('#w-digit-form');
+      if (form) form.hidden = false;
+      $('#w-digit-in')?.focus();
+    }
+  }
+
+  scheduleTimeout(step, 450);
+
+  $('#w-digit-check').onclick = () => {
+    const val = $('#w-digit-in').value.replace(/\D/g, '');
+    const fb = $('#w-fb');
+    fb.textContent = val === sample
+      ? 'Correct — you are ready for the timed digit sequence.'
+      : `The sample digits were ${sample}.`;
+    fb.hidden = false;
+    $('#w-go').disabled = false;
+  };
+  $('#w-go').onclick = () => {
+    clearAllRunTimers();
+    showCurrentItem();
+  };
+  $('#w-skip').onclick = () => {
+    clearAllRunTimers();
+    showCurrentItem();
+  };
+}
+
+function renderGridWarmup() {
+  const token = activeRun.token;
+  const sampleCells = [7, 12, 17];
+  const cells = [...Array(25).keys()];
+
+  app.innerHTML = `
+    <div class="runner-wrap">
+      <div class="runner-card">
+        <span class="warmup-tag">[PRACTICE · UNTIMED]</span>
+        <p class="question-prompt" id="w-gq">Watch 3 squares flash on the 5×5 board.</p>
+        <div class="spatial-grid" id="w-sg">
+          ${cells.map((c) => `<button type="button" data-c="${c}" disabled aria-label="Sample square ${c + 1}"></button>`).join('')}
+        </div>
+        <div id="w-fb" class="warmup-feedback" hidden></div>
+        <div class="runner-footer">
+          <button type="button" class="btn btn-primary" id="w-check" disabled>Check sample</button>
+          <button type="button" class="btn btn-primary" id="w-go" hidden>Start section</button>
+          <button type="button" class="btn btn-secondary" id="w-skip">Skip warmup</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const bs = $$('#w-sg button');
+  const sel = new Set();
+
+  scheduleTimeout(() => {
+    if (!activeRun || activeRun.token !== token) return;
+    sampleCells.forEach((c) => bs[c]?.classList.add('on'));
+    scheduleTimeout(() => {
+      if (!activeRun || activeRun.token !== token) return;
+      bs.forEach((b) => {
+        b.classList.remove('on');
+        b.disabled = false;
+      });
+      const gq = $('#w-gq');
+      const chk = $('#w-check');
+      if (gq) gq.textContent = 'Tap (or use Arrow keys + Space) to select the 3 squares.';
+      if (chk) chk.disabled = false;
+    }, 1500);
+  }, 450);
+
+  bs.forEach((b) => {
+    b.onclick = () => {
+      const c = Number(b.dataset.c);
+      if (sel.has(c)) sel.delete(c);
+      else sel.add(c);
+      b.classList.toggle('on');
+    };
+  });
+
+  $('#w-check').onclick = () => {
+    const ok = sel.size === sampleCells.length && sampleCells.every((c) => sel.has(c));
+    const fb = $('#w-fb');
+    fb.textContent = ok
+      ? 'Correct — you are ready for the spatial memory section.'
+      : 'Those 3 squares formed the center column. You are ready to begin.';
+    fb.hidden = false;
+    $('#w-check').hidden = true;
+    $('#w-go').hidden = false;
+  };
+  $('#w-go').onclick = () => {
+    clearAllRunTimers();
+    showCurrentItem();
+  };
+  $('#w-skip').onclick = () => {
+    clearAllRunTimers();
+    showCurrentItem();
+  };
+}
+
+/* ============================================================================
+   Scored Item Rendering
+   ============================================================================ */
 
 function runnerHeader(item, t) {
   const { scoredDone, scoredTotal } = activeRun;
@@ -365,10 +820,15 @@ function advanceStudy() {
   else showSectionOrItem(true);
 }
 
-function completeItem(ok) {
+function completeItem(ok, timedOut = false) {
   if (!activeRun) return;
   clearAllRunTimers();
-  activeRun.results[activeRun.idx] = Boolean(ok);
+  const elapsedMs = Math.max(0, Math.round(performance.now() - activeRun.itemStartMs));
+  activeRun.results[activeRun.idx] = {
+    ok: Boolean(ok),
+    ms: elapsedMs,
+    timedOut: Boolean(timedOut)
+  };
   activeRun.scoredDone++;
   activeRun.idx++;
   if (activeRun.idx >= activeRun.items.length) renderResults();
@@ -455,10 +915,12 @@ function renderStudyPairs(item) {
 }
 
 function renderMc(item) {
+  const t = effectiveTimer(item.t);
+  activeRun.itemStartMs = performance.now();
   app.innerHTML = `
     <div class="runner-wrap">
       <div class="runner-card">
-        ${runnerHeader(item, item.t)}
+        ${runnerHeader(item, t)}
         <p class="question-prompt">${esc(item.q)}</p>
         <div class="opts">
           ${item.o.map((opt, i) => `
@@ -472,12 +934,14 @@ function renderMc(item) {
     </div>
   `;
   $$('.opt', app).forEach((b) => {
-    b.onclick = () => completeItem(Number(b.dataset.i) === item.a);
+    b.onclick = () => completeItem(Number(b.dataset.i) === item.a, false);
   });
-  startItemTimer(item.t, () => completeItem(false));
+  startItemTimer(t, () => completeItem(false, true));
 }
 
 function renderMatrix(item) {
+  const t = effectiveTimer(item.t);
+  activeRun.itemStartMs = performance.now();
   let g = '';
   for (let r = 0; r < 3; r++) {
     for (let c = 0; c < 3; c++) {
@@ -487,7 +951,7 @@ function renderMatrix(item) {
   app.innerHTML = `
     <div class="runner-wrap">
       <div class="runner-card">
-        ${runnerHeader(item, item.t)}
+        ${runnerHeader(item, t)}
         <div class="mx">${g}</div>
         <div class="ox">
           ${item.o.map((o, i) => `
@@ -498,25 +962,47 @@ function renderMatrix(item) {
     </div>
   `;
   $$('.opt', app).forEach((b) => {
-    b.onclick = () => completeItem(Number(b.dataset.i) === item.a);
+    b.onclick = () => completeItem(Number(b.dataset.i) === item.a, false);
   });
-  startItemTimer(item.t, () => completeItem(false));
+  startItemTimer(t, () => completeItem(false, true));
 }
 
-function renderStroop(item) {
-  const promptText = item.ask === 'INK'
-    ? 'Select the INK COLOR (ignore the written word):'
-    : 'Select the WRITTEN WORD (ignore the ink color):';
+function renderStroop(item, overrideSec = null) {
+  const t = overrideSec !== null ? overrideSec : effectiveTimer(item.t);
+  if (overrideSec === null) activeRun.itemStartMs = performance.now();
+  const renderedAt = Date.now();
+
+  const opts = colorBlindMode ? item.shapeO : item.o;
+  const correctIdx = colorBlindMode ? item.shapeA : item.a;
+  const promptText = colorBlindMode
+    ? (item.ask === 'TARGET'
+        ? 'Select the OUTER SHAPE (ignore the word inside):'
+        : 'Select the WRITTEN WORD (ignore the outer shape):')
+    : (item.ask === 'TARGET'
+        ? 'Select the INK COLOR (ignore the written word):'
+        : 'Select the WRITTEN WORD (ignore the ink color):');
+
   app.innerHTML = `
     <div class="runner-wrap">
       <div class="runner-card">
-        ${runnerHeader(item, item.t)}
+        ${runnerHeader(item, t)}
         <div class="tui-stage">
-          <p class="stroop-target">${esc(promptText)}</p>
-          <div class="stroop-word" style="color:${item.inkColor};">${esc(item.word)}</div>
+          ${colorBlindMode ? `
+            <p class="stroop-target">${esc(promptText)}</p>
+            <div class="stroop-shape-wrap">
+              ${renderStroopShapeSvg(item.shape)}
+              <span class="stroop-shape-word">${esc(item.shapeWord)}</span>
+            </div>
+          ` : `
+            <p class="stroop-target">${esc(promptText)}</p>
+            <div class="stroop-word" style="color:${item.inkColor};">${esc(item.word)}</div>
+          `}
+          <button type="button" class="tui-toggle-btn" id="stroop-mode-btn">
+            ${colorBlindMode ? 'Switch to Color-Ink' : 'Color-blind safe mode'}
+          </button>
         </div>
         <div class="opts">
-          ${item.o.map((opt, i) => `
+          ${opts.map((opt, i) => `
             <button type="button" class="opt" data-i="${i}">
               <span class="opt-key">[${'ABCDEF'[i]}]</span>
               <span>${esc(opt)}</span>
@@ -526,10 +1012,19 @@ function renderStroop(item) {
       </div>
     </div>
   `;
+
+  $('#stroop-mode-btn').onclick = () => {
+    clearAllRunTimers();
+    colorBlindMode = !colorBlindMode;
+    const elapsed = (Date.now() - renderedAt) / 1000;
+    const rem = Math.max(2, Math.ceil(t - elapsed));
+    renderStroop(item, rem);
+  };
+
   $$('.opt', app).forEach((b) => {
-    b.onclick = () => completeItem(Number(b.dataset.i) === item.a);
+    b.onclick = () => completeItem(Number(b.dataset.i) === correctIdx, false);
   });
-  startItemTimer(item.t, () => completeItem(false));
+  startItemTimer(t, () => completeItem(false, true));
 }
 
 function renderDigit(item) {
@@ -572,6 +1067,7 @@ function renderDigit(item) {
     if (!activeRun || activeRun.token !== token) return;
     const card = $('.runner-card');
     if (!card) return;
+    activeRun.itemStartMs = performance.now();
     card.innerHTML = `
       ${runnerHeader(item, 0)}
       <p class="question-prompt">${esc(prompt)}</p>
@@ -584,7 +1080,7 @@ function renderDigit(item) {
     const submit = () => {
       const val = inp.value.replace(/\D/g, '');
       const exp = item.rev ? [...item.s].reverse().join('') : item.s;
-      completeItem(val === exp);
+      completeItem(val === exp, false);
     };
     $('#digit-ok').onclick = submit;
     inp.onkeydown = (e) => {
@@ -626,6 +1122,7 @@ function renderGrid(item) {
     item.cells.forEach((c) => bs[c]?.classList.add('on'));
     scheduleTimeout(() => {
       if (!activeRun || activeRun.token !== token) return;
+      activeRun.itemStartMs = performance.now();
       bs.forEach((b) => {
         b.classList.remove('on');
         b.disabled = false;
@@ -647,68 +1144,105 @@ function renderGrid(item) {
   });
 
   $('#g-ok').onclick = () => {
-    completeItem(sel.size === item.cells.length && item.cells.every((c) => sel.has(c)));
+    completeItem(sel.size === item.cells.length && item.cells.every((c) => sel.has(c)), false);
   };
 }
 
 /* ============================================================================
-   Keyboard Shortcut (1-6) for Options
+   Keyboard Shortcuts (1-6, A-F, Arrow Keys on 5x5 Spatial Grid)
    ============================================================================ */
 
 document.addEventListener('keydown', (e) => {
   if (!activeRun || confirmModal.open) return;
   const tag = document.activeElement?.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-  const n = Number(e.key);
-  if (n >= 1 && n <= 6) {
-    const btns = $$('.opt', app);
-    if (btns[n - 1]) btns[n - 1].click();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+    const gridBtns = $$('.spatial-grid button:not(:disabled)', app);
+    if (gridBtns.length === 25) {
+      const curIdx = gridBtns.indexOf(document.activeElement);
+      let nextIdx = curIdx === -1 ? 0 : curIdx;
+      if (e.key === 'ArrowRight') nextIdx = (nextIdx + 1) % 25;
+      else if (e.key === 'ArrowLeft') nextIdx = (nextIdx + 24) % 25;
+      else if (e.key === 'ArrowDown') nextIdx = (nextIdx + 5) % 25;
+      else if (e.key === 'ArrowUp') nextIdx = (nextIdx + 20) % 25;
+      e.preventDefault();
+      gridBtns[nextIdx].focus();
+      return;
+    }
+  }
+
+  const btns = $$('.opt', app);
+  if (!btns.length) return;
+
+  const num = Number(e.key);
+  if (num >= 1 && num <= 6 && btns[num - 1]) {
+    btns[num - 1].click();
+    return;
+  }
+  const letterIdx = 'abcdef'.indexOf(e.key.toLowerCase());
+  if (letterIdx >= 0 && btns[letterIdx]) {
+    btns[letterIdx].click();
   }
 });
 
 /* ============================================================================
-   Results View
+   Results View (Percentiles, Speed/Accuracy Insights, Copy & Print)
    ============================================================================ */
 
 const W = (k) => 1 + 0.25 * (k || 0);
 
 function renderResults() {
-  const { quiz, items, results, scoredTotal, t0 } = activeRun;
+  const { quiz, items, results, scoredTotal, t0, focusSwitches, ageBracket } = activeRun;
   clearAllRunTimers();
+  detachRunGuards();
+  activeRun = null;
 
   const secMap = new Map();
   let tot = 0;
   let max = 0;
   let correct = 0;
+  let totalMs = 0;
+  let timeouts = 0;
 
   items.forEach((it, i) => {
     if (isStudyItem(it)) return;
-    const ok = Boolean(results[i]);
+    const r = results[i] || { ok: false, ms: 0, timedOut: false };
     const w = W(it.k);
     max += w;
-    if (ok) {
+    totalMs += r.ms || 0;
+    if (r.timedOut) timeouts++;
+    if (r.ok) {
       tot += w;
       correct++;
     }
-    if (!secMap.has(it.secName)) secMap.set(it.secName, { earned: 0, max: 0 });
+    if (!secMap.has(it.secName)) secMap.set(it.secName, { earned: 0, max: 0, msSum: 0, count: 0 });
     const entry = secMap.get(it.secName);
     entry.max += w;
-    if (ok) entry.earned += w;
+    entry.msSum += r.ms || 0;
+    entry.count++;
+    if (r.ok) entry.earned += w;
   });
 
   const p = max > 0 ? tot / max : 0;
   const mins = Math.max(1, Math.round((Date.now() - t0) / 60000));
   const secs = Math.max(1, Math.round((Date.now() - t0) / 1000));
   const dur = secs < 60 ? `${secs}s` : `${mins} min`;
+  const avgSecAll = scoredTotal > 0 ? (totalMs / scoredTotal / 1000).toFixed(1) : '0.0';
+
+  const ageInfo = AGE_BRACKETS.find((b) => b.value === ageBracket) || AGE_BRACKETS[0];
 
   let readout;
   let band;
   let summary;
   let scoreNumeric;
+  let percentileText = '';
 
   if (quiz.scoringMode === 'iq') {
-    scoreNumeric = Math.round(clamp(55, 145, 100 + (15 * (p - 0.5)) / 0.17));
+    const rawIq = 100 + (15 * (p - 0.5)) / 0.17 + ageInfo.offset;
+    scoreNumeric = Math.round(clamp(55, 145, rawIq));
     readout = String(scoreNumeric);
+    percentileText = iqToPercentile(scoreNumeric);
     band =
       scoreNumeric >= 130
         ? 'Very superior range'
@@ -721,7 +1255,8 @@ function renderResults() {
               : scoreNumeric >= 80
                 ? 'Low average'
                 : 'Below average';
-    summary = `Range ${scoreNumeric - 8}–${scoreNumeric + 8} · ${correct} of ${scoredTotal} correct · ${dur}`;
+    const ageTag = ageInfo.value !== 'none' ? ` · Age ${ageInfo.value}` : '';
+    summary = `≈ ${percentileText} percentile · Range ${scoreNumeric - 8}–${scoreNumeric + 8}${ageTag} · ${correct} of ${scoredTotal} correct · ${dur}`;
     saveBestScore(quiz.id, scoreNumeric, `${scoreNumeric} IQ`);
   } else {
     scoreNumeric = Math.round((correct / scoredTotal) * 100);
@@ -738,16 +1273,42 @@ function renderResults() {
     saveBestScore(quiz.id, scoreNumeric, `${scoreNumeric}%`);
   }
 
-  const rowsHtml = [...secMap.entries()].map(([name, val]) => {
+  const domainStats = [...secMap.entries()].map(([name, val]) => {
     const pct = val.max > 0 ? Math.round((val.earned / val.max) * 100) : 0;
-    return `
-      <div class="domain-row">
-        <span>${esc(name)}</span>
-        <span class="domain-track"><i class="domain-fill" style="width:${pct}%"></i></span>
-        <span class="tabular" style="text-align:right;">${pct}%</span>
-      </div>
-    `;
-  }).join('');
+    const avgS = val.count > 0 ? (val.msSum / val.count / 1000).toFixed(1) : '0.0';
+    return { name, pct, avgS };
+  });
+
+  const sortedByScore = domainStats.slice().sort((a, b) => b.pct - a.pct);
+  const strongest = sortedByScore[0];
+  const growth = sortedByScore[sortedByScore.length - 1];
+  const balanced = strongest && growth && strongest.pct === growth.pct;
+
+  const rowsHtml = domainStats.map((d) => `
+    <div class="domain-row">
+      <span>${esc(d.name)}</span>
+      <span class="domain-track"><i class="domain-fill" style="width:${d.pct}%"></i></span>
+      <span class="domain-meta tabular">${d.pct}% · ${d.avgS}s</span>
+    </div>
+  `).join('');
+
+  const pacingDetail = [
+    `Avg ${avgSecAll}s/item`,
+    `${timeouts} timeout${timeouts === 1 ? '' : 's'}`,
+    focusSwitches > 0 ? `Tab left ${focusSwitches}×` : 'Continuous focus'
+  ].join(' · ');
+
+  const plainReport = [
+    `IQity — ${quiz.title}`,
+    `Score: ${readout} (${band})`,
+    summary,
+    `Pacing: ${pacingDetail}`,
+    '',
+    'Factor profile:',
+    ...domainStats.map((d) => `- ${d.name}: ${d.pct}% (avg ${d.avgS}s)`),
+    '',
+    'Note: Unproctored educational estimate; not a clinical or diagnostic evaluation.'
+  ].join('\n');
 
   app.innerHTML = `
     <div class="runner-wrap">
@@ -760,16 +1321,49 @@ function renderResults() {
       <div class="runner-card">
         <h3 class="heading-md">Factor profile</h3>
         <div class="domain-bars">${rowsHtml}</div>
+
+        <div class="insight-grid">
+          <div class="insight-box">
+            <span class="caption-md mute">${balanced ? 'Profile balance' : 'Strongest domain'}</span>
+            <span class="body-strong">${esc(strongest.name)} (${strongest.pct}%)</span>
+            <span class="caption-md body-color">${esc(DOMAIN_NOTES[strongest.name] || '')}</span>
+          </div>
+          <div class="insight-box">
+            <span class="caption-md mute">${balanced ? 'Pacing & focus' : 'Growth area'}</span>
+            <span class="body-strong">${balanced ? esc(pacingDetail) : `${esc(growth.name)} (${growth.pct}%)`}</span>
+            <span class="caption-md body-color">${balanced ? 'Uniform accuracy across all assessed domains.' : esc(DOMAIN_NOTES[growth.name] || '')}</span>
+          </div>
+        </div>
+
+        ${!balanced ? `<p class="caption-md mute" style="margin-top:16px;">Pacing: ${esc(pacingDetail)}</p>` : ''}
+
+        <div class="disclaimer-box">
+          This score is an unproctored educational estimate without standardized population norming. Fatigue, stress, and screen distractions can shift performance by several points; focus on the factor profile rather than a single number.
+        </div>
+
         <div class="runner-footer">
-          <button type="button" class="btn btn-primary" id="res-retake">Retake</button>
+          <button type="button" class="btn btn-primary" id="res-copy">Copy report</button>
+          <button type="button" class="btn btn-secondary" id="res-print">Print / PDF</button>
+          <button type="button" class="btn btn-secondary" id="res-retake">Retake</button>
           <button type="button" class="btn btn-secondary" id="res-home">All assessments</button>
         </div>
       </div>
     </div>
   `;
 
-  activeRun = null;
-  $('#res-retake').onclick = () => startQuiz(quiz.id);
+  $('#res-copy').onclick = () => {
+    const btn = $('#res-copy');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(plainReport).then(() => {
+        btn.textContent = 'Copied';
+        setTimeout(() => {
+          if ($('#res-copy')) $('#res-copy').textContent = 'Copy report';
+        }, 2000);
+      }).catch(() => {});
+    }
+  };
+  $('#res-print').onclick = () => window.print();
+  $('#res-retake').onclick = () => showReadiness(quiz.id);
   $('#res-home').onclick = renderDashboard;
 }
 

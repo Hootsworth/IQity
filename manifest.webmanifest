@@ -1,0 +1,9 @@
+{
+  "name": "IQity",
+  "short_name": "IQity",
+  "description": "Cognitive intelligence assessments across eight psychometric frameworks.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#fdfcfc",
+  "theme_color": "#fdfcfc"
+}

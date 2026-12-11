@@ -14,6 +14,8 @@
     return Math.min(max, Math.max(min, val));
   }
 
+  const WARMUP_RULE = (r, c) => ({ s: r, n: c + 1, f: 0, z: 1 });
+
   const RULES = [
     (r, c) => ({ s: c, n: r + 1, f: 0, z: 1 }),
     (r, c) => ({ s: (r + c) % 3, n: c + 1, f: 0, z: 1 }),
@@ -32,7 +34,20 @@
     (r, c) => ({ s: (2 * r + 2 * c) % 3, n: (r + c) % 3 + 1, f: c, z: (c + 1) % 2 }),
     (r, c) => ({ s: 2 - r, n: (2 * r + c) % 3 + 1, f: (r + 2 * c) % 3, z: 1 }),
     (r, c) => ({ s: (r + c) % 3, n: 3 - c, f: (2 * r + c) % 3, z: (r + c) % 2 }),
-    (r, c) => ({ s: (2 * r + c) % 3, n: (2 * r + 2 * c) % 3 + 1, f: (r + c) % 3, z: r % 2 })
+    (r, c) => ({ s: (2 * r + c) % 3, n: (2 * r + 2 * c) % 3 + 1, f: (r + c) % 3, z: r % 2 }),
+    (r, c) => ({ s: (r + 2 * c) % 3, n: r + 1, f: (c + 1) % 3, z: 1 }),
+    (r, c) => ({ s: (2 * r + c) % 3, n: 3 - c, f: (r + 1) % 3, z: 1 }),
+    (r, c) => ({ s: (r + c) % 3, n: (2 * r + c) % 3 + 1, f: (2 * c + r) % 3, z: (r + 1) % 2 }),
+    (r, c) => ({ s: 2 - r, n: 3 - c, f: (r + c) % 3, z: 1 }),
+    (r, c) => ({ s: 2 - c, n: (2 * r + c) % 3 + 1, f: (r + c) % 3, z: (c + 1) % 2 }),
+    (r, c) => ({ s: (r + 1) % 3, n: (r + c) % 3 + 1, f: 2 - c, z: 1 }),
+    (r, c) => ({ s: (c + 1) % 3, n: (2 * r + 2 * c) % 3 + 1, f: r, z: 1 }),
+    (r, c) => ({ s: (2 * r + 2 * c) % 3, n: r + 1, f: (2 * r + c) % 3, z: (r + c) % 2 }),
+    (r, c) => ({ s: (r + c) % 3, n: (r + c) % 3 + 1, f: 2 - r, z: c % 2 }),
+    (r, c) => ({ s: (2 * r + c) % 3, n: (r + 2 * c) % 3 + 1, f: (c + 2) % 3, z: 1 }),
+    (r, c) => ({ s: c, n: 3 - r, f: (r + 2 * c) % 3, z: (r + 1) % 2 }),
+    (r, c) => ({ s: r, n: (2 * r + c) % 3 + 1, f: (2 * r + 2 * c) % 3, z: (c + 1) % 2 }),
+    (r, c) => ({ s: (r + 2 * c) % 3, n: (r + c) % 3 + 1, f: (2 * r + 2 * c) % 3, z: 1 })
   ];
 
   const mxKey = (a) => [a.s, a.n, a.f, a.z].join();
@@ -100,16 +115,19 @@
     return { secName, secDesc, k, type: 'grid', cells: generateGridCells(count), ms };
   }
 
-  function stroopItem(secName, secDesc, k, t, word, inkName, ask) {
+  function stroopItem(secName, secDesc, k, t, word, inkName, shapeWord, shape, ask) {
     const palette = {
       BLUE: '#007aff',
       RED: '#ff3b30',
       GREEN: '#30d158',
       AMBER: '#ff9f0a'
     };
-    const choices = ['BLUE', 'RED', 'GREEN', 'AMBER'];
-    const correct = ask === 'INK' ? inkName : word;
-    const o = shuf(choices);
+    const colorChoices = ['BLUE', 'RED', 'GREEN', 'AMBER'];
+    const shapeChoices = ['CIRCLE', 'SQUARE', 'TRIANGLE', 'DIAMOND'];
+    const o = shuf(colorChoices);
+    const shapeO = shuf(shapeChoices);
+    const colorCorrect = ask === 'TARGET' ? inkName : word;
+    const shapeCorrect = ask === 'TARGET' ? shape : shapeWord;
     return {
       secName,
       secDesc,
@@ -117,11 +135,33 @@
       t,
       type: 'stroop',
       word,
+      inkName,
       inkColor: palette[inkName],
+      shapeWord,
+      shape,
       ask,
       o,
-      a: o.indexOf(correct)
+      a: o.indexOf(colorCorrect),
+      shapeO,
+      shapeA: shapeO.indexOf(shapeCorrect)
     };
+  }
+
+  function buildStroopBlock(secName, secDesc) {
+    const colors = ['BLUE', 'RED', 'GREEN', 'AMBER'];
+    const shapes = ['CIRCLE', 'SQUARE', 'TRIANGLE', 'DIAMOND'];
+    const asks = shuf(['TARGET', 'TARGET', 'TARGET', 'TARGET', 'TARGET', 'WORD', 'WORD', 'WORD']);
+    const out = [];
+    for (let i = 0; i < 8; i++) {
+      const word = colors[Math.floor(Math.random() * colors.length)];
+      const inkName = shuf(colors.filter((c) => c !== word))[0];
+      const shapeWord = shapes[Math.floor(Math.random() * shapes.length)];
+      const shape = shuf(shapes.filter((s) => s !== shapeWord))[0];
+      const k = Math.floor(i / 2);
+      const t = i < 4 ? 10 : 9;
+      out.push(stroopItem(secName, secDesc, k, t, word, inkName, shapeWord, shape, asks[i]));
+    }
+    return out;
   }
 
   /* ==========================================================================
@@ -149,7 +189,7 @@
       { type: 'study-words', secName: 'Memory encoding', secDesc: 'Memorize these twelve words.', words: shuf(STUDY_WORDS_12), waitSec: 30 }
     ];
 
-    [0, 1, 2, 3, 4, 12].forEach((ruleIdx, k) => items.push(mx(S[0].n, S[0].d, k, ruleIdx, 90)));
+    [0, 1, 2, 3, 4, 5].forEach((ruleIdx, k) => items.push(mx(S[0].n, S[0].d, k, ruleIdx, 90)));
 
     items.push(mc(S[1].n, S[1].d, 0, 45, '3, 6, 9, 12, ?', '15', ['14', '16', '18']));
     items.push(mc(S[1].n, S[1].d, 1, 55, '2, 6, 12, 20, 30, ?', '42', ['40', '38', '44']));
@@ -210,12 +250,12 @@
     const s2Desc = 'Lexical precision, verbal analogies, and semantic discrimination.';
 
     return [
-      mx('General Reasoning (g)', gDesc, 0, 5, 75),
-      mx('General Reasoning (g)', gDesc, 1, 6, 75),
-      mx('General Reasoning (g)', gDesc, 2, 7, 80),
-      mx('General Reasoning (g)', gDesc, 2, 8, 85),
-      mx('General Reasoning (g)', gDesc, 3, 13, 85),
-      mx('General Reasoning (g)', gDesc, 4, 14, 90),
+      mx('General Reasoning (g)', gDesc, 0, 6, 75),
+      mx('General Reasoning (g)', gDesc, 1, 7, 75),
+      mx('General Reasoning (g)', gDesc, 2, 8, 80),
+      mx('General Reasoning (g)', gDesc, 2, 9, 85),
+      mx('General Reasoning (g)', gDesc, 3, 10, 85),
+      mx('General Reasoning (g)', gDesc, 4, 11, 90),
       mc('General Reasoning (g)', gDesc, 1, 55, '2, 5, 11, 23, 47, ?', '95', ['89', '93', '97']),
       mc('General Reasoning (g)', gDesc, 2, 60, 'Z, X, U, Q, L, ?', 'F', ['E', 'G', 'H']),
       mc('General Reasoning (g)', gDesc, 2, 60, '1, 4, 9, 16, 25, 36, ?', '49', ['45', '48', '52']),
@@ -288,9 +328,9 @@
       mc(N, 'Speed and accuracy of numerical operations.', 2, 16, '37 × 3 + 19 = ?', '130', ['120', '128', '132']),
       mc(N, 'Speed and accuracy of numerical operations.', 3, 18, '15% of 240 + 14 = ?', '50', ['46', '48', '52']),
 
-      mx(S, 'Mental rotation and 2D/3D spatial transformation.', 1, 9, 75),
-      mx(S, 'Mental rotation and 2D/3D spatial transformation.', 2, 10, 75),
-      mx(S, 'Mental rotation and 2D/3D spatial transformation.', 3, 15, 80),
+      mx(S, 'Mental rotation and 2D/3D spatial transformation.', 1, 12, 75),
+      mx(S, 'Mental rotation and 2D/3D spatial transformation.', 2, 13, 75),
+      mx(S, 'Mental rotation and 2D/3D spatial transformation.', 3, 14, 80),
       mc(S, 'Mental rotation and 2D/3D spatial transformation.', 2, 60, 'A 3×3×3 cube is painted blue on all outer faces, then sliced into 27 unit cubes.\nHow many unit cubes have paint on EXACTLY two faces?', '12', ['8', '6', '24']),
       mc(S, 'Mental rotation and 2D/3D spatial transformation.', 3, 60, 'In the same painted 3×3×3 cube cut into 27 unit cubes, how many unit cubes have ZERO painted faces?', '1', ['0', '3', '6']),
 
@@ -335,19 +375,12 @@
       mc(PL, 'Strategic sequencing, constraint scheduling, and optimization.', 3, 60, 'Jobs require: X (3h, due 4h), Y (2h, due 2h), Z (4h, due 9h).\nWhich schedule meets every deadline?', 'Y, X, Z', ['X, Y, Z', 'Z, Y, X', 'X, Z, Y']),
       mc(PL, 'Strategic sequencing, constraint scheduling, and optimization.', 3, 60, 'A courier must deliver packages at floors 2, 7, 4, 9 starting from 1.\nWhat total floor distance is traveled on the optimal one-way ascent?', '8 floors', ['10 floors', '12 floors', '14 floors']),
 
-      stroopItem(AT, 'Selective attention and cognitive interference control.', 0, 10, 'BLUE', 'RED', 'INK'),
-      stroopItem(AT, 'Selective attention and cognitive interference control.', 1, 10, 'GREEN', 'AMBER', 'INK'),
-      stroopItem(AT, 'Selective attention and cognitive interference control.', 1, 10, 'RED', 'GREEN', 'WORD'),
-      stroopItem(AT, 'Selective attention and cognitive interference control.', 2, 9, 'AMBER', 'BLUE', 'INK'),
-      stroopItem(AT, 'Selective attention and cognitive interference control.', 2, 9, 'BLUE', 'GREEN', 'WORD'),
-      stroopItem(AT, 'Selective attention and cognitive interference control.', 2, 9, 'RED', 'BLUE', 'INK'),
-      stroopItem(AT, 'Selective attention and cognitive interference control.', 3, 8, 'GREEN', 'RED', 'INK'),
-      stroopItem(AT, 'Selective attention and cognitive interference control.', 3, 8, 'AMBER', 'GREEN', 'WORD'),
+      ...buildStroopBlock(AT, 'Selective attention and cognitive interference control.'),
 
-      mx(SI, 'Integrating parallel stimuli into unified spatial and relational wholes.', 1, 11, 75),
-      mx(SI, 'Integrating parallel stimuli into unified spatial and relational wholes.', 2, 3, 80),
+      mx(SI, 'Integrating parallel stimuli into unified spatial and relational wholes.', 1, 15, 75),
       mx(SI, 'Integrating parallel stimuli into unified spatial and relational wholes.', 2, 16, 80),
-      mx(SI, 'Integrating parallel stimuli into unified spatial and relational wholes.', 3, 17, 85),
+      mx(SI, 'Integrating parallel stimuli into unified spatial and relational wholes.', 2, 17, 80),
+      mx(SI, 'Integrating parallel stimuli into unified spatial and relational wholes.', 3, 18, 85),
       mc(SI, 'Integrating parallel stimuli into unified spatial and relational wholes.', 2, 65, 'Five books sit left-to-right. History is immediately left of Physics. Biology is at one end. Chemistry sits between Physics and Economics. Economics is not at either end.\nWhich book is 3rd?', 'Chemistry', ['Physics', 'Economics', 'History']),
       mc(SI, 'Integrating parallel stimuli into unified spatial and relational wholes.', 2, 50, 'North of Alpha is Beta. East of Beta is Gamma. South of Gamma is Delta, at Alpha’s latitude.\nDirection of Alpha from Delta?', 'West', ['East', 'North', 'South']),
       mc(SI, 'Integrating parallel stimuli into unified spatial and relational wholes.', 3, 65, 'Four houses in a row are Red, Blue, Green, Yellow. Red is left of Blue. Yellow is not next to Red. Green is between Red and Blue.\nWhich house is on the far left?', 'Red', ['Blue', 'Green', 'Yellow']),
@@ -374,8 +407,8 @@
     const PR = 'Practical';
 
     return [
-      mx(AN, 'Componential evaluation, deduction, and formal analysis.', 1, 6, 75),
-      mx(AN, 'Componential evaluation, deduction, and formal analysis.', 2, 13, 80),
+      mx(AN, 'Componential evaluation, deduction, and formal analysis.', 1, 19, 75),
+      mx(AN, 'Componential evaluation, deduction, and formal analysis.', 2, 20, 80),
       mc(AN, 'Componential evaluation, deduction, and formal analysis.', 0, 45, 'No reptiles are warm-blooded. All snakes are reptiles.\nWhich conclusion is logically certain?', 'No snakes are warm-blooded', ['Some snakes are warm-blooded', 'All cold-blooded animals are snakes', 'Some reptiles are not snakes']),
       mc(AN, 'Componential evaluation, deduction, and formal analysis.', 1, 40, 'A cluster processes 240 requests in 6 seconds at steady throughput.\nRequests processed in 15 seconds?', '600', ['480', '540', '720']),
       mc(AN, 'Componential evaluation, deduction, and formal analysis.', 2, 55, '"Bike ridership doubled after adding protected lanes; therefore protected lanes caused the increase."\nRequired assumption?', 'No unrelated factor independently doubled ridership in that period', ['Bike prices stayed constant', 'Pedestrian traffic decreased', 'Every rider used the new lanes']),
@@ -442,8 +475,8 @@
       mc(LM, 'Probability, combinatorics, and formal deduction.', 2, 50, 'What is the greatest common divisor (GCD) of 84 and 120?', '12', ['6', '14', '24']),
       mc(LM, 'Probability, combinatorics, and formal deduction.', 3, 55, 'A bag holds 4 red and 6 blue marbles. Drawing 2 without replacement, probability BOTH are red?', '2/15', ['4/25', '1/5', '6/45']),
 
-      mx(SP, 'Visual pattern synthesis, grid recall, and orientation.', 1, 7, 75),
-      mx(SP, 'Visual pattern synthesis, grid recall, and orientation.', 2, 17, 80),
+      mx(SP, 'Visual pattern synthesis, grid recall, and orientation.', 1, 21, 75),
+      mx(SP, 'Visual pattern synthesis, grid recall, and orientation.', 2, 22, 80),
       gridItem(SP, 'Visual pattern synthesis, grid recall, and orientation.', 1, 5, 2400),
       gridItem(SP, 'Visual pattern synthesis, grid recall, and orientation.', 3, 7, 2800),
       mc(SP, 'Visual pattern synthesis, grid recall, and orientation.', 2, 50, 'Facing North, walk 10 m forward, turn 90° right, walk 10 m, turn 90° right, walk 5 m, turn 90° left.\nWhich direction are you facing?', 'East', ['North', 'South', 'West']),
@@ -484,9 +517,9 @@
     const EV = 'Evaluation';
 
     return [
-      mx(CO, 'Discovery of figural, symbolic, and semantic structures.', 1, 8, 75),
-      mx(CO, 'Discovery of figural, symbolic, and semantic structures.', 2, 14, 80),
-      mx(CO, 'Discovery of figural, symbolic, and semantic structures.', 3, 15, 85),
+      mx(CO, 'Discovery of figural, symbolic, and semantic structures.', 1, 23, 75),
+      mx(CO, 'Discovery of figural, symbolic, and semantic structures.', 2, 24, 80),
+      mx(CO, 'Discovery of figural, symbolic, and semantic structures.', 3, 25, 85),
       mc(CO, 'Discovery of figural, symbolic, and semantic structures.', 0, 35, 'Discover the shared rule:\n(4, 16), (5, 25), (7, 49), (9, ?)', '81', ['64', '72', '90']),
       mc(CO, 'Discovery of figural, symbolic, and semantic structures.', 2, 40, 'INELUCTABLE most nearly means:', 'impossible to avoid or escape', ['difficult to pronounce', 'open to negotiation', 'briefly fashionable']),
       mc(CO, 'Discovery of figural, symbolic, and semantic structures.', 2, 45, 'Discover the transformation rule:\n"CAT" → 3-1-20, "DOG" → 4-15-7, "BED" → ?', '2-5-4', ['2-4-5', '3-5-4', '1-5-4']),
@@ -536,11 +569,11 @@
     const KM = 'Spatial-Mechanical (k:m)';
 
     return [
-      mx(GF, 'Top-stratum general fluid reasoning across domains.', 0, 5, 75),
-      mx(GF, 'Top-stratum general fluid reasoning across domains.', 1, 2, 80),
-      mx(GF, 'Top-stratum general fluid reasoning across domains.', 2, 12, 80),
-      mx(GF, 'Top-stratum general fluid reasoning across domains.', 3, 16, 85),
-      mx(GF, 'Top-stratum general fluid reasoning across domains.', 4, 17, 90),
+      mx(GF, 'Top-stratum general fluid reasoning across domains.', 0, 26, 75),
+      mx(GF, 'Top-stratum general fluid reasoning across domains.', 1, 27, 80),
+      mx(GF, 'Top-stratum general fluid reasoning across domains.', 2, 28, 80),
+      mx(GF, 'Top-stratum general fluid reasoning across domains.', 3, 29, 85),
+      mx(GF, 'Top-stratum general fluid reasoning across domains.', 4, 30, 90),
       mc(GF, 'Top-stratum general fluid reasoning across domains.', 1, 50, '5, 11, 23, 47, 95, ?', '191', ['179', '189', '193']),
       mc(GF, 'Top-stratum general fluid reasoning across domains.', 2, 55, 'Every X is Y. Some Y are Z.\nWhich conclusion MUST be true?', 'None of these conclusions is guaranteed', ['All X are Z', 'Some X are Z', 'No X are Z']),
       mc(GF, 'Top-stratum general fluid reasoning across domains.', 2, 55, '2, 6, 18, 54, ?', '162', ['108', '144', '216']),
@@ -551,7 +584,7 @@
 
       mc(VE, 'Verbal comprehension and scholastic numerical reasoning.', 0, 35, 'OBDURATE most nearly means:', 'stubbornly refusing to change', ['deeply apologetic', 'easily persuaded', 'mildly curious']),
       mc(VE, 'Verbal comprehension and scholastic numerical reasoning.', 1, 40, 'Hypothesis is to experiment as diagnosis is to:', 'clinical examination', ['prescription', 'recovery', 'symptom']),
-      mc(VE, 'Verbal comprehension and scholastic numerical reasoning.', 1, 35, 'Which word is opposite in meaning to "ephemeral"?', 'enduring', ['fleeting', 'delicate', 'abstract']),
+      mc(VE, 'Verbal comprehension and scholastic numerical reasoning.', 1, 35, 'Which word is opposite in meaning to "ubiquitous"?', 'rare', ['pervasive', 'abundant', 'familiar']),
       mc(VE, 'Verbal comprehension and scholastic numerical reasoning.', 2, 40, 'SANGUINE most nearly means:', 'optimistic and confident', ['pale and weak', 'bitterly sarcastic', 'strictly methodical']),
       mc(VE, 'Verbal comprehension and scholastic numerical reasoning.', 2, 40, 'Eloquent is to speech as lucid is to:', 'explanation', ['volume', 'silence', 'debate']),
       mc(VE, 'Verbal comprehension and scholastic numerical reasoning.', 3, 45, 'PARSIMONIOUS most nearly means:', 'excessively unwilling to spend', ['evenly distributed', 'eloquently phrased', 'morally neutral']),
@@ -608,6 +641,7 @@
       title: 'Cognitive Processing',
       meta: 'Based on PASS Theory of Intelligence · 4 processes · 32 items',
       scoringMode: 'iq',
+      hasStroop: true,
       buildItems: buildCognitiveProcessing
     },
     {
@@ -640,7 +674,60 @@
     }
   ];
 
-  const payload = { ASSESSMENTS, renderMatrixCell, clamp };
+  const DOMAIN_NOTES = {
+    'Pattern logic': 'Fluid visual induction across multi-attribute geometric matrices.',
+    'Sequence reasoning': 'Extrapolating mathematical and symbolic progression rules.',
+    'Verbal knowledge': 'Crystallized vocabulary precision and relational analogies.',
+    'Working memory': 'Holding and mentally manipulating digit spans in short-term memory.',
+    'Spatial memory': 'Encoding and reproducing two-dimensional visual locations.',
+    'Deductive reasoning': 'Drawing valid conclusions strictly from formal premises.',
+    'Processing speed': 'Rapid perceptual matching and mental arithmetic under tight limits.',
+    'Delayed recall': 'Retrieving previously encoded verbal items after interfering tasks.',
+    'General Reasoning (g)': 'Cross-domain abstract reasoning shared across novel cognitive tasks.',
+    'Specific Quantitative (s1)': 'Specialized numerical manipulation, ratios, and algebraic modeling.',
+    'Specific Verbal (s2)': 'Specialized lexical discrimination and semantic analogies.',
+    'Verbal Comprehension (V)': 'Understanding nuanced word meanings and contextual implications.',
+    'Word Fluency (W)': 'Rapidly assembling words under orthographic and letter constraints.',
+    'Number Facility (N)': 'Fast and accurate mental arithmetic execution.',
+    'Spatial Visualization (S)': 'Mental rotation and three-dimensional spatial transformation.',
+    'Associative Memory (M)': 'Binding and recalling paired verbal-numeric associations.',
+    'Perceptual Speed (P)': 'Rapid visual scanning and exact symbol discrimination.',
+    'Inductive Reasoning (R)': 'Discovering general rules from structured symbol sequences.',
+    'Planning': 'Selecting optimal action sequences, schedules, and search strategies.',
+    'Attention': 'Maintaining focus while resisting conflicting stimulus interference.',
+    'Simultaneous Processing': 'Integrating separate elements into one coherent spatial or logical whole.',
+    'Successive Processing': 'Retaining and executing information in strict linear order.',
+    'Analytical': 'Deconstructing formal problems, arguments, and quantitative data.',
+    'Creative': 'Synthesizing novel rules, remote associations, and counterfactual scenarios.',
+    'Practical': 'Applying tacit judgment to real-world constraints and tradeoffs.',
+    'Linguistic': 'Precision with syntax, rhetoric, and verbal nuance.',
+    'Logical-Mathematical': 'Formal probability, combinatorics, and deductive proof.',
+    'Spatial': 'Visual-spatial transformation, memory, and directional orientation.',
+    'Musical-Rhythmic': 'Meter subdivision, polyrhythmic alignment, and pitch structure.',
+    'Interpersonal': 'Modeling others’ beliefs, pragmatic subtext, and conflict dynamics.',
+    'Intrapersonal': 'Metacognitive awareness and recognition of cognitive biases.',
+    'Cognition': 'Recognizing underlying figural, symbolic, and semantic patterns.',
+    'Memory': 'Retaining and mentally reordering symbolic and spatial units.',
+    'Convergent Production': 'Narrowing constraints to arrive at a single logically unique answer.',
+    'Divergent Production': 'Generating cross-category abstractions and flexible associations.',
+    'Evaluation': 'Auditing logical validity, consistency, and criterion compliance.',
+    'General Factor (g)': 'Top-stratum fluid reasoning integrating abstract visual and logical tasks.',
+    'Verbal-Educational (v:ed)': 'Acquired verbal literacy paired with scholastic quantitative reasoning.',
+    'Spatial-Mechanical (k:m)': 'Spatial orientation, visual memory, and physical-mechanical intuition.'
+  };
+
+  const REFERENCES = [
+    'Carroll, J. B. (1993). Human Cognitive Abilities: A Survey of Factor-Analytic Studies. Cambridge University Press.',
+    'Spearman, C. (1904). "General intelligence," objectively determined and measured. American Journal of Psychology, 15, 201–293.',
+    'Thurstone, L. L. (1938). Primary Mental Abilities. Psychometric Monographs, No. 1. University of Chicago Press.',
+    'Das, J. P., Naglieri, J. A., & Kirby, J. R. (1994). Assessment of Cognitive Processes: The PASS Theory of Intelligence. Allyn & Bacon.',
+    'Sternberg, R. J. (1985). Beyond IQ: A Triarchic Theory of Human Intelligence. Cambridge University Press.',
+    'Gardner, H. (1983). Frames of Mind: The Theory of Multiple Intelligences. Basic Books.',
+    'Guilford, J. P. (1967). The Nature of Human Intelligence. McGraw-Hill.',
+    'Vernon, P. E. (1950). The Structure of Human Abilities. Methuen.'
+  ];
+
+  const payload = { ASSESSMENTS, renderMatrixCell, clamp, WARMUP_RULE, DOMAIN_NOTES, REFERENCES };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = payload;
   }
